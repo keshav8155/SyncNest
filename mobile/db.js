@@ -168,3 +168,51 @@ export async function applyServerResponse(newSeq, changes) {
     [String(newSeq), 'lastSeq']
   );
 }
+
+let versionsReady = false;
+async function ensureVersions() {
+  if (versionsReady) return;
+  await db.execAsync(`
+    CREATE TABLE IF NOT EXISTS record_versions (
+      vid INTEGER PRIMARY KEY AUTOINCREMENT,
+      recordId TEXT NOT NULL,
+      content TEXT NOT NULL,
+      savedAt INTEGER NOT NULL
+    );
+  `);
+  versionsReady = true;
+}
+
+// Edit a record. The old content is stored as a version first.
+export async function updateRecordLocally(id, fields) {
+  await ensureVersions();
+  const row = await db.getFirstAsync('SELECT content FROM records WHERE id = ?', [id]);
+  if (!row) throw new Error('Record not found');
+
+  await db.runAsync(
+    'INSERT INTO record_versions (recordId, content, savedAt) VALUES (?, ?, ?)',
+    [id, row.content, Date.now()]
+  );
+
+  const merged = { ...JSON.parse(row.content), ...fields };
+  await db.runAsync(
+    'UPDATE records SET content = ?, updatedAt = ?, pending = 1 WHERE id = ?',
+    [JSON.stringify(merged), Date.now(), id]
+  );
+}
+
+// Soft delete / restore. pending = 1 so the change syncs to the hub.
+export async function setRecordDeleted(id, isDeleted) {
+  await db.runAsync(
+    'UPDATE records SET deleted = ?, updatedAt = ?, pending = 1 WHERE id = ?',
+    [isDeleted ? 1 : 0, Date.now(), id]
+  );
+}
+
+export async function getVersions(recordId) {
+  await ensureVersions();
+  return db.getAllAsync(
+    'SELECT vid, content, savedAt FROM record_versions WHERE recordId = ? ORDER BY savedAt DESC',
+    [recordId]
+  );
+}
